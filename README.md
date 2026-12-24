@@ -1,10 +1,203 @@
 # SevenfVault
 
-Windows + Android password manager with encrypted per-entry sync (Nextcloud WebDAV) and TOTP.
+SevenfVault 是一款面向个人使用的跨平台密码管理器，提供 Windows 桌面版与 Android 版。两端共用同一套保险库格式与同步协议，可以通过自建的 Nextcloud（WebDAV）做条目级加密同步；不依赖任何第三方云服务账号，数据始终以密文形式存储和传输。
 
-- `windows/` — C# / Avalonia desktop app (`MalanVault` project, displayed as SevenfVault) + tests
-- `android/` — native Java Android app (`com.muse.sevenfvault`) + tests
+当前版本：**Android 3.9.10 / Windows 2.4.20**
 
-Crypto: master password via PBKDF2-HMAC-SHA256 (600k iterations), entries encrypted with AES-256-GCM. Same master password on both ends. TOTP entries sync independently.
+> 本仓库只包含源码。签名密钥、主密码、Nextcloud 凭据等任何秘密都不在仓库内，也不应提交到仓库。
 
-Signing keys and credentials are not in this repo: Android signing expects a local `keystore.env` + `sevenfvault.keystore` (gitignored).
+## 功能总览
+
+### 保险库
+
+- 条目的新增、编辑、删除、收藏，支持分类与标签；
+- 搜索只匹配条目名称（标题），对大小写、全角字符、零宽字符等做了规范化处理，输入时即时过滤；
+- 同名多账号：同一个站点可以挂多个账号/密码卡片。同名同账号再次创建会合并覆盖原条目，同名不同账号会合并成多账号组；
+- 复制账号/密码后剪贴板约 20 秒自动清空；
+- 加密备份的导入/导出；也可以单独解码某个云端条目文件或整库备份文件（输入该文件的主密码后查看/复制/导入，不覆盖当前保险库）。
+
+### TOTP 双因素验证码
+
+- 独立的 TOTP 页签（位于「保险库」与「生成器」之间），与保险库条目分开存储；
+- 列表默认只显示名称，点击展开才显示验证码与倒计时，点击复制；
+- 添加方式：Android 可摄像头扫码、相册图片识别，也可粘贴 `otpauth://` 链接或 Base32 密钥；Windows 可用图片识别或粘贴；
+- 展开/编辑时会自动索引同名保险库条目并显示其账号/密码（名称经规范化后精确匹配，拼写不同不会误配）；
+- 删除 TOTP 需要两步确认：先指纹/锁屏验证（Android）或输入主密码，再在确认弹窗里确认，避免误删；
+- TOTP 条目独立同步到云端，并包含在整库备份中。
+
+### 密码生成器
+
+- 可配置长度与字符集（大小写字母、数字、符号等）生成随机密码；
+- Windows 版生成器配置位于左侧边栏；Android 版生成器页上方有快速添加条目区；
+- 悬浮窗内也可快速新增条目，生成的密码明文显示并可一键复制。
+
+### 同步（Nextcloud / WebDAV，条目级）
+
+- 通过 WebDAV 连接自建 Nextcloud，**每条条目一个加密文件**，而不是整库一个大文件：改一条只同步一条，冲突面小，也便于在云端直接看到条目增减；
+- 新条目保存后自动上传（离线时进入队列，联网后补传；Android 后台上传走前台服务）；编辑保存的条目进入待同步队列，手动点「立即同步」上传；
+- 删除不是直接抹掉：云端文件先移入回收站目录并写墓碑（tombstone），防止其他设备把已删条目同步回来「复活」；
+- 改标题会同步重命名云端文件；改密码会把旧云端条目移入回收站并写入新条目；
+- 整库加密备份最多每天一份，保留最近 10 份；
+- 同步配置（服务器地址、账号、应用密码）只保存在本机，**永不上传**。
+
+### 解锁与生物识别
+
+- Android：首次或新设备需输入主密码；之后可用指纹/锁屏解锁。主密码在本机用 Android Keystore 密钥加密保存，指纹变更会使该密钥失效并回退到主密码。指纹验证只在手机真正锁屏后才要求，切到别的 App 再切回来不重复验证；手动锁定始终可用；App 被系统杀掉后需重新验证一次；
+- Windows：无自动锁定（空闲/最小化不锁），保留手动锁定；退出程序或重启后需重新输入主密码；
+- Windows 支持系统托盘、全局快捷键 `Ctrl+Alt+P`、开机自启、单实例运行（再次启动会唤起已有窗口）。
+
+### Windows 悬浮窗
+
+- 标题栏按钮切换到悬浮窗模式：主窗口与任务栏图标隐藏，只留托盘与一个小悬浮条；
+- 打开时自动吸附屏幕右下角，默认只显示收起的锁定条，不自动展开搜索；
+- 贴底时向上展开且内部自下而上排列：锁定行固定在最底部不动，其上是搜索行，再上是条目，点开条目后账号/密码显示在该条目上方；拖到屏幕其他位置则就地向下展开；
+- 图钉按钮可锁定置顶与位置；拖动范围限制在显示器工作区内；
+- 悬浮窗除关键输入框、文字与按钮外保持透明；空搜索不显示条目，搜索名称后展开对应条目，账号/密码明文显示并可分别复制。
+
+### 界面
+
+- 清新白底设计；Windows 版选项与生成器配置在左侧边栏；
+- 图标全部为统一尺寸/描边的线条图标，不使用 emoji；
+- Android 保险库为双列卡片、只显示标题；系统返回键分层处理；快捷设置磁贴可快速解锁（仅在进程确实持有已解锁保险库时点亮）。
+
+## 加密设计
+
+| 项目 | 方案 |
+| --- | --- |
+| 密钥派生 | PBKDF2-HMAC-SHA256，600,000 次迭代 |
+| 条目加密 | AES-256-GCM（随机盐 + 随机 nonce，128 位认证标签） |
+| 加密粒度 | 每条条目（及每条 TOTP）独立加密成一个 `.mvlt` 信封文件 |
+| 主密码 | Windows 与 Android **必须使用同一个主密码**，否则无法互相解密同步文件 |
+
+主密码不存储、不上传；忘记主密码无法找回，这是设计如此——请务必自己妥善保管并另行备份。
+
+## 同步目录结构
+
+云端（Nextcloud 内的 `SevenfVault/` 目录）布局如下：
+
+```text
+SevenfVault/
+├── entries/            # 保险库条目，每条一个加密文件
+│   └── {标题}.mvlt
+├── tombstones/         # 已删条目的墓碑，防止其他设备复活
+│   └── {标题}.mvlt
+├── trash/              # 被删除/被替换的旧条目文件（保留，不再同步回来）
+├── backup/             # 整库加密备份（最多每天一份，保留最近 10 份）
+├── totp/               # TOTP 条目，每条一个加密文件
+│   └── {名称}.mvlt
+└── totp-tombstones/    # 已删 TOTP 的墓碑
+```
+
+说明：
+
+- **标题在文件名中是明文**（`entries/{标题}.mvlt`）。这是有意设计：方便在 Nextcloud 里直接辨认条目、排查同步问题；条目内容（账号、密码、备注等）始终是密文。如果你介意标题可见性，请不要把敏感信息写进标题；
+- 重名条目文件名会加短 ID 后缀；标题中的非法文件名字符会被清洗；
+- 旧版本（整库单文件 / UUID 文件名）的云端文件会在同步时自动迁移到上述布局；
+- 两端数据格式升级时，请先把 Windows 与 Android 都升到新版本再同步。
+
+## 使用方法
+
+### 首次使用
+
+1. 安装 Windows 版或 Android 版，首次打开设置主密码（两端请设同一个）；
+2. 在「保险库」页添加条目，或用生成器生成强密码后保存；
+3. 需要双因素的站点，在 TOTP 页扫码/粘贴密钥添加。
+
+### 配置同步（可选）
+
+1. 准备一个可用的 Nextcloud 实例；
+2. 在 Nextcloud 网页端「设置 → 安全 → 设备与会话」里为 SevenfVault 生成一个**应用密码**（不要用登录密码；开了两步验证的账号用应用密码走 WebDAV）；
+3. 在 SevenfVault 的同步设置里填服务器地址、账号与应用密码，点「立即同步」；
+4. 另一台设备装好 SevenfVault、用同一主密码解锁、填同样的同步配置，即可同步同一保险库。
+
+### 日常使用
+
+- 搜索标题快速定位条目，点击查看/复制账号密码；
+- Windows 上可用 `Ctrl+Alt+P` 唤起，或切到悬浮窗贴在屏幕角落随手查；
+- Android 上可用指纹解锁与快捷设置磁贴；
+- 定期导出一份加密备份并存放在安全的地方。
+
+## 项目结构
+
+```text
+sevenfvault/
+├── windows/                 # Windows 桌面版（C# / Avalonia）
+│   ├── MalanVault/          #   主程序（界面显示名 SevenfVault；MalanVault 仅为内部工程名）
+│   │   ├── Core.cs          #   核心逻辑：加密、条目模型、同步、TOTP
+│   │   └── Program.cs       #   界面：主窗口、悬浮窗、托盘等
+│   └── Tests/               #   核心逻辑测试（控制台程序）
+└── android/                 # Android 版（原生 Java，无 Gradle）
+    ├── src/com/muse/sevenfvault/
+    │   ├── Core.java        #   核心逻辑（与 Windows 版格式互通）
+    │   ├── MainActivity.java#   界面
+    │   ├── QuickUnlock.java #   指纹/锁屏快速解锁（Keystore）
+    │   └── ...              #   磁贴、后台上传、二维码解码等
+    ├── res/                 #   资源（线条图标、启动图标）
+    ├── libs/                #   内置 ZXing QR 子集（离线构建，见 libs/README.md）
+    ├── tests/               #   核心逻辑测试
+    └── build.sh             #   一键构建脚本
+```
+
+两端核心逻辑（加密信封、条目模型、同步合并、TOTP）保持同一套语义，测试覆盖加密往返、同步合并/墓碑、搜索规范化、TOTP 生成与同步等。
+
+## 构建
+
+### Windows
+
+需要 .NET 8 SDK。依赖 Avalonia 11.2.3 与 ZXing.Net（NuGet 还原）。
+
+```powershell
+cd windows\MalanVault
+dotnet build -c Release
+
+# 发布为 win-x64 自包含单文件
+dotnet publish -c Release -r win-x64 --self-contained true `
+  -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
+```
+
+发布产物为未签名的 exe，首次运行 Windows SmartScreen 可能提示「未知发布者」，确认来源后选择「仍要运行」即可。
+
+运行测试：
+
+```powershell
+cd windows\Tests
+dotnet run -c Release
+```
+
+数据位置：exe 放在桌面（或桌面子目录）时，数据存放在 `%AppData%\SevenfVault`（旧桌面数据文件夹会自动迁移）；exe 放在其他位置时为便携模式，数据在 exe 同目录。导出文件写到设置里指定的「文件生成位置」。
+
+### Android
+
+原生 Java 工程，不用 Gradle。`build.sh` 预期本地工具链位于 `android/toolchain/`（JDK 17 + Android SDK build-tools 36.0.0 + android-36 平台），minSdk 26 / targetSdk 36，ZXing 已内置在 `libs/`，构建过程可离线。
+
+签名需要本地文件（**不在仓库内，已被 .gitignore 排除**）：
+
+- `android/sevenfvault.keystore` —— 签名密钥库；
+- `android/keystore.env` —— 含密钥库口令变量。
+
+自己构建时请生成你自己的 keystore 与 `keystore.env`；注意换签名后无法覆盖安装旧版（需先卸载，卸载会清掉本机数据，请先备份/同步）。
+
+```bash
+cd android
+./build.sh        # 产物：android/SevenfVault.apk
+```
+
+## 安全说明
+
+- **主密码即全部**：保险库安全性取决于主密码强度与保管。主密码不上传、不找回；两端必须一致；
+- **标题明文**：同步文件名包含条目标题明文（设计如此，见上文），内容密文；
+- **应用密码**：同步请使用 Nextcloud 应用密码而非登录密码，泄露时可在 Nextcloud 单独吊销；同步配置只存本机；
+- **签名密钥**：Android keystore 与口令文件只保存在本地，绝不进仓库；Windows 发布包未做代码签名；
+- **剪贴板**：复制后约 20 秒自动清空，但其他 App 在此期间仍可能读取剪贴板，敏感场景请留意；
+- 本项目为个人项目，未经过第三方安全审计；重要账号请同时开启两步验证（TOTP）并保留独立备份。
+
+## 版本
+
+| 平台 | 版本 | 包名/工程 |
+| --- | --- | --- |
+| Android | 3.9.10（versionCode 34） | `com.muse.sevenfvault` |
+| Windows | 2.4.20 | `windows/MalanVault`（显示名 SevenfVault） |
+
+## 许可
+
+源码仅供个人学习与自用。内置 ZXing 组件遵循 Apache License 2.0，见 `android/libs/LICENSE-zxing.txt`。
