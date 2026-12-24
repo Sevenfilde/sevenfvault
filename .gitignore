@@ -1,0 +1,19 @@
+# Build outputs
+bin/
+obj/
+build/
+publish-*/
+*.apk
+*.exe
+*.idsig
+*.zip
+# Secrets - never commit
+keystore.env
+*.keystore
+*.jks
+.env
+*.pem
+*.key
+# Local data
+SevenfVaultData/
+*.mvlt

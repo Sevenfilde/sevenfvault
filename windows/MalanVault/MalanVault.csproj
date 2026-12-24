@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>SevenfVault</AssemblyName>
+    <RootNamespace>MalanVault</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <Company>Muse</Company>
+    <Product>SevenfVault</Product>
+    <AssemblyTitle>SevenfVault</AssemblyTitle>
+    <Description>SevenfVault 密码管理器</Description>
+    <Copyright>Copyright © Muse</Copyright>
+    <Version>2.4.20</Version>
+    <AssemblyVersion>2.4.20.0</AssemblyVersion>
+    <FileVersion>2.4.20.0</FileVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="11.2.3" />
+    <PackageReference Include="Avalonia.Desktop" Version="11.2.3" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.2.3" />
+    <PackageReference Include="Avalonia.Fonts.Inter" Version="11.2.3" />
+    <!-- QR decoding for TOTP setup images: single pure-managed package, no native assets -->
+    <PackageReference Include="ZXing.Net" Version="0.16.11" />
+  </ItemGroup>
+  <ItemGroup>
+    <AvaloniaResource Include="app-icon.png" />
+  </ItemGroup>
+</Project>
