@@ -2,7 +2,7 @@
 
 SevenfVault 是一款面向个人使用的跨平台密码管理器，提供 Windows 桌面版与 Android 版。两端共用同一套保险库格式与同步协议，可以通过自建的 Nextcloud（WebDAV）做条目级加密同步；不依赖任何第三方云服务账号，数据始终以密文形式存储和传输。
 
-当前版本：**Android 3.9.10 / Windows 2.4.20**
+当前版本：**Android 3.9.10 / Windows 2.4.21**
 
 > 本仓库只包含源码。签名密钥、主密码、Nextcloud 凭据等任何秘密都不在仓库内，也不应提交到仓库。
 
@@ -39,6 +39,13 @@ SevenfVault 是一款面向个人使用的跨平台密码管理器，提供 Wind
 - 改标题会同步重命名云端文件；改密码会把旧云端条目移入回收站并写入新条目；
 - 整库加密备份最多每天一份，保留最近 10 份；
 - 同步配置（服务器地址、账号、应用密码）只保存在本机，**永不上传**。
+
+### 每周邮件备份（Windows，2.4.21）
+
+- 可选开启：每 7 天把云端 `SevenfVault/backup/` 里最新的一份整库加密备份（`.mvlt`）作为附件，发送到一个或多个指定邮箱（逗号分隔）；
+- 在「同步与设置 → 备份与解码」里填写 SMTP 服务器/端口/TLS、用户名、密码/授权码、发件人与收件人，可点「立即发送一次（测试）」验证；
+- 附件是加密文件，邮件正文不含任何密码；发送成功才记录时间，失败下次检查自动重试；
+- SMTP 配置只保存在本机 `settings.json`，密码经 Windows DPAPI（当前用户）加密，不同步到 Nextcloud/Android。需启用 Nextcloud 同步，且程序解锁运行期间才会检查发送。
 
 ### 解锁与生物识别
 
@@ -196,7 +203,7 @@ cd android
 | 平台 | 版本 | 包名/工程 |
 | --- | --- | --- |
 | Android | 3.9.10（versionCode 34） | `com.muse.sevenfvault` |
-| Windows | 2.4.20 | `windows/MalanVault`（显示名 SevenfVault） |
+| Windows | 2.4.21 | `windows/MalanVault`（显示名 SevenfVault） |
 
 ## 许可
 
