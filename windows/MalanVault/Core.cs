@@ -1433,6 +1433,22 @@ public sealed class WebDavSync
             ? new DateTimeOffset(t) : null;
     }
 
+    /// Newest whole-vault backup in SevenfVault/backup/ (2.4.21,
+    /// for the weekly email): list, pick latest by name timestamp,
+    /// download its exact encrypted bytes. Null when none exists.
+    public async Task<(string Name, byte[] Bytes)?> DownloadLatestBackupAsync(
+        NextcloudConfig cfg, IEntryTransport? transport = null,
+        CancellationToken ct = default)
+    {
+        transport ??= CreateTransport(cfg);
+        var names = (await transport.ListAsync("backup", ct))
+            .Select(f => f.Name).ToList();
+        var latest = EmailBackup.SelectLatestBackupName(names);
+        if (latest == null) return null;
+        var bytes = await transport.DownloadAsync($"backup/{latest}", ct);
+        return bytes == null ? null : (latest, bytes);
+    }
+
     private static string CleanAppPassword(string pw)
         => new(pw.Where(c => !char.IsWhiteSpace(c)).ToArray());
 
@@ -3684,6 +3700,297 @@ public sealed class WebDavSync
                 return req;
             }, ct);
             if (!resp.IsSuccessStatusCode) throw HttpError("改名", resp.StatusCode, url);
+        }
+    }
+}
+
+// ================= Weekly email backup (2.4.21) =================
+//
+// Literate specification. The problem: once a week, mail the newest
+// encrypted whole-vault backup from SevenfVault/backup/ to one or
+// more addresses the user specified, so a copy exists outside both
+// the PC and the Nextcloud server.
+//
+// Invariants (each is tested in windows/Tests):
+//  I1. Nothing is sent unless the feature is enabled, the config is
+//      valid, at least one valid recipient exists, and a backup
+//      file exists. Any doubt -> send nothing.
+//  I2. LastSentAt advances if and only if the SMTP send succeeded.
+//      A failure therefore retries on the next check, never loses
+//      a week silently, and never double-sends after success.
+//  I3. "Latest" means the greatest vault-backup-yyyyMMdd-HHmmss
+//      timestamp in the file name (the name is the clock the backup
+//      itself wrote; server mtimes can be rewritten by moves).
+//  I4. The attachment is the encrypted .mvlt exactly as stored;
+//      no password, plaintext, or master password ever enters the
+//      mail. The body says so, so a recipient is not alarmed.
+//  I5. SMTP credentials live only on this PC (settings.json), the
+//      password DPAPI-protected for the current Windows user; they
+//      are never synced to Nextcloud or Android.
+
+/// Local-only SMTP settings for the weekly backup mail (2.4.21).
+public sealed class EmailBackupConfig
+{
+    public bool Enabled { get; set; }
+    public string SmtpHost { get; set; } = "";
+    public int SmtpPort { get; set; } = 587;
+    public bool UseTls { get; set; } = true;
+    public string Username { get; set; } = "";
+    /// DPAPI-protected (base64), never plaintext; "" = none set.
+    public string PasswordProtected { get; set; } = "";
+    public string From { get; set; } = "";
+    /// One or more recipients, separated by comma/semicolon/space.
+    public string Recipients { get; set; } = "";
+
+    public void Normalize()
+    {
+        SmtpHost = (SmtpHost ?? "").Trim();
+        Username = (Username ?? "").Trim();
+        PasswordProtected ??= "";
+        From = (From ?? "").Trim();
+        Recipients ??= "";
+        if (SmtpPort < 1 || SmtpPort > 65535) SmtpPort = 587;
+    }
+}
+
+/// Windows DPAPI (CryptProtectData, current user) for the SMTP
+/// password at rest. On non-Windows there is no DPAPI, so we refuse
+/// rather than fall back to plaintext (invariant I5).
+public static class SecretProtector
+{
+    [System.Runtime.InteropServices.StructLayout(
+        System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct DataBlob
+    {
+        public int cbData;
+        public IntPtr pbData;
+    }
+
+    [System.Runtime.InteropServices.DllImport("crypt32.dll", SetLastError = true)]
+    private static extern bool CryptProtectData(ref DataBlob pDataIn,
+        string? szDataDescr, IntPtr pOptionalEntropy, IntPtr pvReserved,
+        IntPtr pPromptStruct, int dwFlags, ref DataBlob pDataOut);
+
+    [System.Runtime.InteropServices.DllImport("crypt32.dll", SetLastError = true)]
+    private static extern bool CryptUnprotectData(ref DataBlob pDataIn,
+        IntPtr ppszDataDescr, IntPtr pOptionalEntropy, IntPtr pvReserved,
+        IntPtr pPromptStruct, int dwFlags, ref DataBlob pDataOut);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern IntPtr LocalFree(IntPtr hMem);
+
+    private const int CryptProtectUiForbidden = 0x1;
+
+    public static string Protect(string plain)
+    {
+        if (string.IsNullOrEmpty(plain)) return "";
+        if (!OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException("DPAPI 仅 Windows 可用");
+        return Convert.ToBase64String(Transform(
+            Encoding.UTF8.GetBytes(plain), protect: true));
+    }
+
+    public static string Unprotect(string protectedBase64)
+    {
+        if (string.IsNullOrEmpty(protectedBase64)) return "";
+        if (!OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException("DPAPI 仅 Windows 可用");
+        return Encoding.UTF8.GetString(Transform(
+            Convert.FromBase64String(protectedBase64), protect: false));
+    }
+
+    private static byte[] Transform(byte[] input, bool protect)
+    {
+        var inBlob = new DataBlob { cbData = input.Length };
+        inBlob.pbData = System.Runtime.InteropServices.Marshal.AllocHGlobal(input.Length);
+        var outBlob = new DataBlob();
+        try
+        {
+            System.Runtime.InteropServices.Marshal.Copy(input, 0, inBlob.pbData, input.Length);
+            bool ok = protect
+                ? CryptProtectData(ref inBlob, "SevenfVault SMTP", IntPtr.Zero,
+                    IntPtr.Zero, IntPtr.Zero, CryptProtectUiForbidden, ref outBlob)
+                : CryptUnprotectData(ref inBlob, IntPtr.Zero, IntPtr.Zero,
+                    IntPtr.Zero, IntPtr.Zero, CryptProtectUiForbidden, ref outBlob);
+            if (!ok) throw new InvalidOperationException(
+                $"DPAPI {(protect ? "加密" : "解密")}失败");
+            var output = new byte[outBlob.cbData];
+            System.Runtime.InteropServices.Marshal.Copy(outBlob.pbData, output, 0, output.Length);
+            return output;
+        }
+        finally
+        {
+            System.Runtime.InteropServices.Marshal.FreeHGlobal(inBlob.pbData);
+            if (outBlob.pbData != IntPtr.Zero) LocalFree(outBlob.pbData);
+        }
+    }
+}
+
+public sealed record EmailBackupResult(
+    string Outcome, string Message, DateTimeOffset? LastSentAt);
+
+public static class EmailBackup
+{
+    public static readonly TimeSpan Interval = TimeSpan.FromDays(7);
+
+    /// Due iff never sent, or a full week has passed, or the clock
+    /// moved implausibly backwards (same policy as CloudBackupDue).
+    public static bool IsDue(DateTimeOffset? lastSent, DateTimeOffset now)
+        => lastSent == null
+           || now - lastSent.Value >= Interval
+           || lastSent.Value - now > Interval;
+
+    /// Parse and validate recipients: split on , ; and whitespace,
+    /// deduplicate case-insensitively, keep first-seen order.
+    /// Returns null (and sets error) if any token is not a bare
+    /// email address -- a typo must stop the send (I1), not
+    /// silently mail a subset.
+    public static List<string>? ParseRecipients(string? text, out string error)
+    {
+        error = "";
+        var result = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var token in (text ?? "").Split(
+                     new[] { ',', ';', ' ', '\t', '\r', '\n' },
+                     StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (!IsValidEmail(token))
+            { error = $"收件人邮箱无效：{token}"; return null; }
+            if (seen.Add(token)) result.Add(token);
+        }
+        if (result.Count == 0) error = "未填写收件人邮箱";
+        return result.Count == 0 ? null : result;
+    }
+
+    public static bool IsValidEmail(string? s)
+    {
+        if (string.IsNullOrWhiteSpace(s)) return false;
+        var t = s.Trim();
+        try
+        {
+            var addr = new System.Net.Mail.MailAddress(t);
+            // Bare address only: no display name, exactly one '@'
+            // with non-empty sides and a dot in the domain.
+            return addr.Address == t
+                   && t.Count(c => c == '@') == 1
+                   && t.Split('@')[1].Contains('.');
+        }
+        catch { return false; }
+    }
+
+    /// Whole-config validation; "" means valid.
+    public static string Validate(EmailBackupConfig cfg)
+    {
+        cfg.Normalize();
+        if (cfg.SmtpHost.Length == 0 || cfg.SmtpHost.Any(char.IsWhiteSpace))
+            return "SMTP 服务器地址无效";
+        if (!IsValidEmail(cfg.From)) return "发件人邮箱无效";
+        ParseRecipients(cfg.Recipients, out var err);
+        return err;
+    }
+
+    /// Latest backup by the timestamp in its name (I3); names that
+    /// are not vault-backup-*.mvlt with a parseable stamp are ignored.
+    public static string? SelectLatestBackupName(IEnumerable<string> names)
+    {
+        string? best = null;
+        DateTimeOffset bestTime = DateTimeOffset.MinValue;
+        foreach (var name in names)
+        {
+            var t = WebDavSync.BackupTimeFromName(name);
+            if (t == null) continue;
+            if (best == null || t.Value > bestTime
+                || (t.Value == bestTime
+                    && string.CompareOrdinal(name, best) > 0))
+            { best = name; bestTime = t.Value; }
+        }
+        return best;
+    }
+
+    /// Latest by modification time (local-folder variant of I3).
+    public static string? SelectLatestByMtime(
+        IEnumerable<(string Name, DateTimeOffset Modified)> files)
+    {
+        string? best = null;
+        var bestTime = DateTimeOffset.MinValue;
+        foreach (var (name, modified) in files)
+            if (best == null || modified > bestTime
+                || (modified == bestTime
+                    && string.CompareOrdinal(name, best) > 0))
+            { best = name; bestTime = modified; }
+        return best;
+    }
+
+    public static System.Net.Mail.MailMessage BuildMessage(
+        EmailBackupConfig cfg, IReadOnlyList<string> recipients,
+        string fileName, byte[] bytes)
+    {
+        var msg = new System.Net.Mail.MailMessage
+        {
+            From = new System.Net.Mail.MailAddress(cfg.From),
+            Subject = $"SevenfVault 加密备份 {fileName}",
+            Body = "附件是 SevenfVault 的整库加密备份文件（.mvlt），"
+                 + "内容已加密，没有主密码无法打开。\n"
+                 + "本邮件由 SevenfVault 每周自动发送，邮件中不含任何密码。\n"
+                 + $"文件：{fileName}（{bytes.Length} 字节）",
+            BodyEncoding = Encoding.UTF8,
+            SubjectEncoding = Encoding.UTF8,
+        };
+        foreach (var r in recipients) msg.To.Add(r);
+        msg.Attachments.Add(new System.Net.Mail.Attachment(
+            new MemoryStream(bytes), fileName, "application/octet-stream"));
+        return msg;
+    }
+
+    public static async Task SendSmtpAsync(
+        EmailBackupConfig cfg, string passwordPlain,
+        IReadOnlyList<string> recipients, string fileName, byte[] bytes,
+        CancellationToken ct = default)
+    {
+        using var msg = BuildMessage(cfg, recipients, fileName, bytes);
+        using var smtp = new System.Net.Mail.SmtpClient(cfg.SmtpHost, cfg.SmtpPort)
+        {
+            EnableSsl = cfg.UseTls,
+            DeliveryMethod = System.Net.Mail.SmtpDeliveryMethod.Network,
+            Timeout = 60_000,
+        };
+        if (cfg.Username.Length > 0)
+            smtp.Credentials = new NetworkCredential(cfg.Username, passwordPlain);
+        await smtp.SendMailAsync(msg, ct);
+    }
+
+    /// The weekly check. fetchLatest returns (name, bytes) of the
+    /// newest backup or null; send defaults to real SMTP. The
+    /// result's LastSentAt is the value to persist (I2).
+    public static async Task<EmailBackupResult> TrySendWeeklyAsync(
+        EmailBackupConfig cfg, string passwordPlain,
+        DateTimeOffset? lastSent, DateTimeOffset now,
+        Func<CancellationToken, Task<(string Name, byte[] Bytes)?>> fetchLatest,
+        Func<EmailBackupConfig, string, IReadOnlyList<string>, string, byte[],
+            CancellationToken, Task>? send = null,
+        CancellationToken ct = default)
+    {
+        if (!cfg.Enabled)
+            return new("disabled", "每周邮件备份未启用", lastSent);
+        if (!IsDue(lastSent, now))
+            return new("not-due", "未到每周发送时间", lastSent);
+        var invalid = Validate(cfg);
+        if (invalid.Length > 0)
+            return new("invalid", invalid, lastSent);
+        var recipients = ParseRecipients(cfg.Recipients, out _)!;
+        try
+        {
+            var latest = await fetchLatest(ct);
+            if (latest == null || latest.Value.Bytes.Length == 0)
+                return new("no-backup", "backup/ 里没有备份文件，未发送", lastSent);
+            await (send ?? SendSmtpAsync)(cfg, passwordPlain, recipients,
+                latest.Value.Name, latest.Value.Bytes, ct);
+            return new("sent",
+                $"已发送 {latest.Value.Name} 到 {string.Join(", ", recipients)}", now);
+        }
+        catch (Exception ex)
+        {
+            return new("failed", $"邮件备份发送失败：{ex.Message}", lastSent);
         }
     }
 }

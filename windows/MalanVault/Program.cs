@@ -132,6 +132,10 @@ public sealed class UiSettings
     public bool AutoStart { get; set; }
     // 2.4.17: folder generated export files land in; empty = Desktop.
     public string ExportDirectory { get; set; } = "";
+    // 2.4.21: weekly email of the newest SevenfVault/backup file.
+    // Local only (never synced); SMTP password DPAPI-protected.
+    public EmailBackupConfig EmailBackup { get; set; } = new();
+    public DateTimeOffset? LastEmailBackupAt { get; set; }
 }
 
 public static class Paths
@@ -191,6 +195,8 @@ public sealed class MainWindow : Window
     private SyncState _syncState = new();
     private readonly WebDavSync _sync = new();
     private DispatcherTimer? _syncTimer;
+    private DispatcherTimer? _emailTimer;
+    private bool _emailChecking;
     private DispatcherTimer? _totpTimer;
     private readonly List<Action> _totpUpdaters = new();
     private DateTime _lastActivity = DateTime.Now;
@@ -979,7 +985,7 @@ public sealed class MainWindow : Window
         if (_data == null) return;
         bool wasFloating = _floatingMode.FloatingOn;
         _data = null; _masterPassword = "";
-        _syncTimer?.Stop(); StopTotpRefresh();
+        _syncTimer?.Stop(); _emailTimer?.Stop(); StopTotpRefresh();
         _floatingMode.TurnOff();
         _settings.ShowFloating = false; SaveSettings();
         CloseFloatingWindow();
@@ -994,6 +1000,55 @@ public sealed class MainWindow : Window
     {
         // 2.4.18: no auto-lock timer — only sync runs on a timer.
         RestartSyncTimer();
+        // 2.4.21: weekly email backup; check on unlock, then hourly.
+        // The 7-day gate lives in EmailBackup.IsDue, so an hourly
+        // tick is cheap and a missed week sends at next unlock.
+        _emailTimer?.Stop();
+        _emailTimer = new DispatcherTimer { Interval = TimeSpan.FromHours(1) };
+        _emailTimer.Tick += async (_, _) => await CheckEmailBackup();
+        _emailTimer.Start();
+        _ = CheckEmailBackup();
+    }
+
+    private async Task CheckEmailBackup(bool force = false)
+    {
+        if (_emailChecking || _data == null) return;
+        var cfg = _settings.EmailBackup ??= new EmailBackupConfig();
+        if (!force && !cfg.Enabled) return;
+        if (!_data.Nextcloud.Enabled)
+        {
+            if (force) await Msg("邮件备份", "需先启用 Nextcloud 同步，才能取 SevenfVault/backup 里的备份。");
+            return;
+        }
+        _emailChecking = true;
+        try
+        {
+            var effective = force
+                ? new EmailBackupConfig
+                {
+                    Enabled = true, SmtpHost = cfg.SmtpHost, SmtpPort = cfg.SmtpPort,
+                    UseTls = cfg.UseTls, Username = cfg.Username,
+                    PasswordProtected = cfg.PasswordProtected,
+                    From = cfg.From, Recipients = cfg.Recipients,
+                }
+                : cfg;
+            string password = "";
+            try { password = SecretProtector.Unprotect(cfg.PasswordProtected); }
+            catch { if (force) await Msg("邮件备份", "SMTP 密码解密失败，请重新填写并保存。"); return; }
+            var nc = _data.Nextcloud;
+            var result = await EmailBackup.TrySendWeeklyAsync(
+                effective, password,
+                force ? null : _settings.LastEmailBackupAt,
+                DateTimeOffset.Now,
+                ct => _sync.DownloadLatestBackupAsync(nc, ct: ct));
+            if (result.Outcome == "sent")
+            {
+                _settings.LastEmailBackupAt = result.LastSentAt;
+                SaveSettings();
+            }
+            if (force) await Msg("邮件备份", result.Message);
+        }
+        finally { _emailChecking = false; }
     }
     private void RestartSyncTimer()
     {
@@ -2761,6 +2816,54 @@ public sealed class MainWindow : Window
             }
             catch (Exception ex) { await Msg("导出失败", ex.Message); }
         };
+        // Weekly email backup (2.4.21): newest SevenfVault/backup
+        // file mailed to the specified recipient(s) every 7 days.
+        var em = _settings.EmailBackup ??= new EmailBackupConfig();
+        var emEnabled = Check("每周自动发送最新备份到邮箱", em.Enabled);
+        var emHost = Input("SMTP 服务器，如 smtp.qq.com"); emHost.Text = em.SmtpHost;
+        var emPort = Input("SMTP 端口（587=STARTTLS，465=SSL）"); emPort.Text = em.SmtpPort.ToString();
+        var emTls = Check("使用 TLS/SSL", em.UseTls);
+        var emUser = Input("SMTP 用户名（通常是发件邮箱）"); emUser.Text = em.Username;
+        var emPass = Input(em.PasswordProtected.Length > 0
+            ? "SMTP 密码/授权码（已保存，留空不改）" : "SMTP 密码/授权码", true);
+        var emFrom = Input("发件人邮箱"); emFrom.Text = em.From;
+        var emTo = Input("收件人邮箱，多个用逗号分隔"); emTo.Text = em.Recipients;
+        var emStatus = T(_settings.LastEmailBackupAt is { } lastEm
+            ? $"上次发送：{lastEm.LocalDateTime:yyyy-MM-dd HH:mm}"
+            : "尚未发送过", 12, TextSub);
+        void SaveEmailConfig()
+        {
+            em.Enabled = emEnabled.IsChecked == true;
+            em.SmtpHost = emHost.Text?.Trim() ?? "";
+            em.SmtpPort = int.TryParse(emPort.Text, out var port) ? port : 587;
+            em.UseTls = emTls.IsChecked == true;
+            em.Username = emUser.Text?.Trim() ?? "";
+            if (!string.IsNullOrEmpty(emPass.Text))
+                em.PasswordProtected = SecretProtector.Protect(emPass.Text);
+            em.From = emFrom.Text?.Trim() ?? "";
+            em.Recipients = emTo.Text?.Trim() ?? "";
+            em.Normalize();
+            SaveSettings();
+        }
+        var emSave = Btn("保存邮件设置", Accent);
+        emSave.Click += (_, _) =>
+        {
+            try
+            {
+                SaveEmailConfig();
+                var invalid = em.Enabled ? EmailBackup.Validate(em) : "";
+                emStatus.Text = invalid.Length > 0 ? invalid
+                    : "已保存（SMTP 密码经 Windows DPAPI 加密，只存本机）";
+                if (em.Enabled && invalid.Length == 0) _ = CheckEmailBackup();
+            }
+            catch (Exception ex) { emStatus.Text = ex.Message; }
+        };
+        var emSendNow = Btn("立即发送一次（测试）");
+        emSendNow.Click += async (_, _) =>
+        {
+            try { SaveEmailConfig(); await CheckEmailBackup(force: true); }
+            catch (Exception ex) { await Msg("邮件备份", ex.Message); }
+        };
         var backupPanel = new StackPanel
         {
             Spacing = 10,
@@ -2768,7 +2871,11 @@ public sealed class MainWindow : Window
             {
                 T("加密备份", 16, null, true),
                 T("备份文件本身加密，没有主密码打不开。明文导出未加密，含全部密码与 TOTP 密钥，慎用。", 12, TextSub),
-                new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { exportBtn, importBtn, plainExportBtn } }
+                new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { exportBtn, importBtn, plainExportBtn } },
+                T("每周邮件备份", 16, null, true),
+                T("每 7 天把云端 SevenfVault/backup 里最新的一份加密备份发到指定邮箱（可多个）。附件已加密，邮件不含密码；需启用 Nextcloud 同步，程序解锁运行期间检查。", 12, TextSub),
+                emEnabled, emHost, emPort, emTls, emUser, emPass, emFrom, emTo, emStatus,
+                new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { emSave, emSendNow } }
             }
         };
 

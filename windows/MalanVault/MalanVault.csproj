@@ -13,9 +13,9 @@
     <AssemblyTitle>SevenfVault</AssemblyTitle>
     <Description>SevenfVault 密码管理器</Description>
     <Copyright>Copyright © Muse</Copyright>
-    <Version>2.4.20</Version>
-    <AssemblyVersion>2.4.20.0</AssemblyVersion>
-    <FileVersion>2.4.20.0</FileVersion>
+    <Version>2.4.21</Version>
+    <AssemblyVersion>2.4.21.0</AssemblyVersion>
+    <FileVersion>2.4.21.0</FileVersion>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Avalonia" Version="11.2.3" />
